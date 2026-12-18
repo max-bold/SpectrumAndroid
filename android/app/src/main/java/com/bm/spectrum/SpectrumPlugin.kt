@@ -14,6 +14,7 @@ import com.bm.spectrum.dsp.Settings
 import com.bm.spectrum.dsp.CalibrationCurve
 import org.json.JSONArray
 import android.media.AudioManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import java.util.concurrent.Executors
 
@@ -21,9 +22,20 @@ import java.util.concurrent.Executors
 class SpectrumPlugin : Plugin() {
     private val control = Executors.newSingleThreadExecutor()
     private lateinit var engine: AudioEngine
+    private lateinit var monitor: InputMonitor
+    @Volatile private var resumed = false
+    private val devicesChanged = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = changed(addedDevices)
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = changed(removedDevices)
+        private fun changed(devices: Array<out AudioDeviceInfo>) {
+            if (devices.any { it.isSource && MeasurementInput.selectableType(it.type) })
+                notifyListeners("inputsChanged", JSObject())
+        }
+    }
     private var usbProbeReceiver: BroadcastReceiver? = null
     override fun load() {
-        engine = AudioEngine(context.getSystemService(android.media.AudioManager::class.java), {
+        val manager = context.getSystemService(AudioManager::class.java)
+        engine = AudioEngine(manager, {
             activity.runOnUiThread {
                 if (engine.running) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -33,6 +45,24 @@ class SpectrumPlugin : Plugin() {
             notifyListeners("plot", JSObject().put("frequency", JSONArray(p.frequency.toList())).put("db", JSONArray(p.db.toList()))
                 .put("elapsed", p.elapsed).put("frames", p.frames).put("analysisMs", p.ms).put("kind", p.kind).put("fftSize", p.fftSize))
         }, { dbfs -> notifyListeners("level", JSObject().put("dbfs", dbfs)) })
+        monitor = InputMonitor(manager, engine.rate) { id, dbfs, error ->
+            notifyListeners("monitorLevel", JSObject().put("deviceId", id).put("dbfs", dbfs).put("error", error))
+        }
+        manager.registerAudioDeviceCallback(devicesChanged, null)
+    }
+    @PluginMethod fun monitorInput(call: PluginCall) {
+        control.execute {
+            try {
+                monitor.stop()
+                val id = call.getInt("deviceId") ?: -1
+                if (id >= 0 && resumed) {
+                    check(!engine.running) { "Stop measuring before monitoring input" }
+                    check(getPermissionState("microphone") == PermissionState.GRANTED) { "Microphone access is required" }
+                    monitor.start(id)
+                }
+                call.resolve()
+            } catch (e: Exception) { call.reject(e.message ?: "Input monitoring failed", e) }
+        }
     }
     private fun state(): JSObject = JSObject().put("running", engine.running).put("generating", engine.generating)
         .put("error", engine.error ?: "").put("elapsed", engine.elapsed).put("sweepLead", engine.sweepLead).put("frames", engine.frames)
@@ -65,7 +95,7 @@ class SpectrumPlugin : Plugin() {
     }
     @PluginMethod fun start(call: PluginCall) {
         if (getPermissionState("microphone") != PermissionState.GRANTED) requestPermissionForAlias("microphone", call, "microphoneResult")
-        else execute(call) { engine.start(settings(call),calibration(call)) }
+        else execute(call) { monitor.stop(); engine.start(settings(call),calibration(call)) }
     }
     @PermissionCallback private fun microphoneResult(call: PluginCall) {
         if (getPermissionState("microphone") == PermissionState.GRANTED) start(call)
@@ -85,6 +115,14 @@ class SpectrumPlugin : Plugin() {
         call.resolve(JSObject().put("devices",result).put("defaultInputId",defaultInput?.id ?: -1))
     }
     @PluginMethod fun inputGain(call: PluginCall) {
+        control.execute {
+            try {
+                monitor.stop()
+                changeGain(call)
+            } catch (e: Exception) { call.reject(e.message ?: "USB gain control failed", e) }
+        }
+    }
+    private fun changeGain(call: PluginCall) {
         if (engine.running || engine.calibrationPhase.isNotEmpty()) { call.reject("Stop recording before adjusting input gain"); return }
         val selected = MeasurementInput.devices(context.getSystemService(AudioManager::class.java))
             .firstOrNull { it.id == call.getInt("deviceId") }
@@ -146,6 +184,7 @@ class SpectrumPlugin : Plugin() {
         if(getPermissionState("microphone")!=PermissionState.GRANTED) {requestPermissionForAlias("microphone",call,"calibrationPermission");return}
         control.execute {
             try {
+                monitor.stop()
                 val curve=engine.calibrate(call.getInt("referenceId") ?: -1,call.getInt("phoneId") ?: -1,
                     call.getDouble("low") ?: 20.0,call.getDouble("high") ?: 20000.0)
                 call.resolve(JSObject().put("inputDeviceId",curve.inputDeviceId).put("sampleRate",curve.sampleRate)
@@ -167,10 +206,16 @@ class SpectrumPlugin : Plugin() {
         else call.reject("Microphone access is required")
     }
     @PluginMethod fun stop(call: PluginCall) { engine.cancelCalibration(); execute(call) { engine.stopAll() } }
-    override fun handleOnPause() { engine.cancelCalibration(); control.execute { engine.stopAll() } }
+    override fun handleOnResume() { resumed = true }
+    override fun handleOnPause() {
+        resumed = false
+        engine.cancelCalibration()
+        control.execute { monitor.stop(); engine.stopAll() }
+    }
     override fun handleOnDestroy() {
+        context.getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devicesChanged)
         usbProbeReceiver?.let { context.unregisterReceiver(it) }
         usbProbeReceiver = null
-        control.execute { engine.stopAll() }; control.shutdown()
+        control.execute { monitor.stop(); engine.stopAll() }; control.shutdown()
     }
 }

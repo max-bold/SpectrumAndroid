@@ -24,6 +24,7 @@ Native paths below are relative to `android/app/src/main/java/com/bm/spectrum/`.
 | Native `SpectrumPlugin.kt` | Permissions, serialized control calls, events and screen-awake flag |
 | Native `AudioEngine.kt` | Recording/playback sessions, worker threads, queueing and shutdown |
 | Native `MeasurementInput.kt` | Shared recorder setup and USB-specific capture source |
+| Native `InputMonitor.kt` | Settings-only capture and the peak dBFS calculation shared with measurements |
 | Native `GeneratorOutput.kt` | Playback format, USB duplex mixer compatibility and mono-to-stereo PCM16 conversion |
 | Native `dsp/Dsp.kt` | Gaussian plans/cache, FFT analysis, streaming frames, power averaging and generators |
 | Native `dsp/Calibration.kt` | Sequential reference/built-in calibration analysis, quality limits, curve matching and interpolation |
@@ -81,6 +82,10 @@ Capture, analysis and playback run on separate workers. Spectrum retains its bou
 For a full-recording Spectrum plan exceeding the 48 MiB weight budget, evaluate the exact Gaussian rows on demand without retaining a coefficient matrix. This bounds memory for long recordings; it trades final-analysis time for memory. RTA/Welch continue caching their weights. `Measurement` prepares both stream and final analyzers before opening audio.
 
 ## Settings and bridge consistency
+
+With calibration enabled, selecting an external microphone resets the band to 20–20000 Hz and bypasses correction. Returning to the matching built-in input restores the full calibrated range, including after disconnect. Keep exact endpoints in settings and DSP. Round only the Band slider labels to whole hertz.
+
+Android Back and the app arrow return from calibration to the draft, then save through the same validation as Done when exiting Settings. Disabling calibration resets the band to 20–20000 Hz. Refresh inputs on device changes and resume. If a selected input disappears, use the built-in input and preserve the reference ID. End the current measurement on route loss. The Settings meter uses `monitorInput` and `monitorLevel` without starting analysis or playback. Serialize capture shutdown with USB gain access, calibration and measurement startup, and release the monitor on pause.
 
 Keep `src/model.ts`, `src/settings-controls.ts`, native `Settings.kt` and `SpectrumPlugin.kt` parsing consistent when changing settings. Validate dependent values such as hop/window size and Welch window/recording duration. `rtaFraction` retains its storage/bridge name: values 3/6/12 select octave bars, while 512/1024 select dense line presets and set `PlanKey.octaveFraction` to zero.
 

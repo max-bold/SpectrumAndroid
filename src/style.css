@@ -71,6 +71,13 @@ h2 { text-transform:uppercase; letter-spacing:1.6px; color:#779086; font-size:10
 .input-level-fill { position:absolute; bottom:0; width:100%; height:var(--level); background:linear-gradient(0deg,#79c5aa 0%,#a6ebce 65%,#dfbe79 85%,#df8173 100%); }
 .input-group { grid-column:1 / -1; }
 .input-group .settings-link { margin-top:0; }
+.settings-level { padding:2px 0 8px; font-size:12px; }
+.peak-row { display:grid; grid-template-columns:auto 1fr 80px; gap:10px; align-items:center; min-height:24px; }
+.peak-row span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+.peak-hot { color:#ff9382; }
+.peak-track { background:#25332e; height:9px; border-radius:2px; overflow:hidden; }
+.peak-track div { height:100%; background:linear-gradient(90deg,#79c5aa,#a6ebce 75%,#dfbe79 90%,#ef7866 99%); }
+.settings-level button { color:#a6ebce; border:1px solid #354044; border-radius:5px; background:#171e20; padding:8px; }
 .reference-gain { margin:0; }
 .calibration-plot { height:auto; max-height:250px; }
 .calibration-plot text { fill:#9ba8ac; font:9px sans-serif; }

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as NativeApp } from '@capacitor/app';
 import Chart from './Chart';
-import { Spectrum, loadSettings, loadCalibrations, clampToCalibration, validate, SETTINGS_KEY, CALIBRATIONS_KEY, type Calibration, type InputDevice, type Settings, type EngineState, type PlotData } from './model';
+import { Spectrum, loadSettings, loadCalibrations, clampToCalibration, disableCalibration, fallbackInput, selectInput, validate, SETTINGS_KEY, CALIBRATIONS_KEY, type Calibration, type Inputs, type InputDevice, type Settings, type EngineState, type PlotData } from './model';
 import logo from '../logo/White@4x.png';
 import { applicableCalibration, sliderSpec, updateNumeric } from './settings-controls';
 
@@ -31,6 +31,7 @@ export default function App() {
   const [defaultInputId,setDefaultInputId]=useState(-1);
   const [calibrations,setCalibrations]=useState<Calibration[]>(loadCalibrations);
   const [gainBusy,setGainBusy]=useState(false);
+  const [foreground,setForeground]=useState(true);
   const builtInId=devices.find(d=>d.builtIn)?.id??-1;
   const referenceInputs=devices.filter(d=>!d.builtIn);
   const selectedReferenceId=referenceInputs.find(d=>d.id===draft.inputDeviceId)?.id??referenceInputs.find(d=>d.id===draft.referenceDeviceId)?.id??(referenceInputs.length===1?referenceInputs[0].id:-1);
@@ -40,17 +41,49 @@ export default function App() {
   const draftCalibration=applicableCalibration(draft,calibrations,devices,defaultInputId);
   const boundedDraft=draftCalibration?clampToCalibration(draft,draftCalibration):draft;
   const mounted=useRef(true);
+  function back() {
+    if(gainBusy) return;
+    if(busy) {void Spectrum.stop();return;}
+    if(!showSettings) {void Spectrum.stop().finally(()=>NativeApp.minimizeApp());return;}
+    if(settingsPage==='calibration') {setSettingsPage('analyzer');setError('');return;}
+    save();
+  }
+  const onBack=useEffectEvent(back);
+  const updateInputs=useEffectEvent(({devices,defaultInputId:newDefault}:Inputs)=>{
+    setDevices(devices);
+    setDefaultInputId(newDefault);
+    const auto=devices.find(d=>d.id===newDefault);
+    function resolve(s:Settings) {
+      if(s.inputDeviceId<0 && auto && defaultInputId>=0 && defaultInputId!==newDefault)
+        return {...selectInput(s,auto,latestCalibration),inputDeviceId:-1};
+      return fallbackInput(s,devices,latestCalibration);
+    }
+    setDraft(resolve);
+    const next=resolve(settings);
+    if(next!==settings) {
+      setSettings(next);
+      localStorage.setItem(SETTINGS_KEY,JSON.stringify(next));
+      if(state.running && !showSettings) void Spectrum.stop();
+    }
+  });
   useEffect(()=>{
     if(!Capacitor.isNativePlatform()) return;
-    const listener=NativeApp.addListener('backButton',()=>{
-      if(gainBusy) return;
-      if(busy) {void Spectrum.stop();return;}
-      if(showSettings && settingsPage==='calibration') {setSettingsPage('analyzer');setError('');}
-      else if(showSettings) {setShowSettings(false);setError('');}
-      else void Spectrum.stop().finally(()=>NativeApp.minimizeApp());
-    });
-    return ()=>{void listener.then(h=>h.remove());};
-  },[showSettings,settingsPage,busy,gainBusy]);
+    let revision=0;
+    function refresh() {
+      const request=++revision;
+      void Spectrum.listInputs().then(inputs=>{
+        if(revision===request) updateInputs(inputs);
+      }).catch(e=>setError(String(e)));
+    }
+    const listeners=[
+      NativeApp.addListener('backButton',()=>onBack()),
+      NativeApp.addListener('pause',()=>setForeground(false)),
+      NativeApp.addListener('resume',()=>{setForeground(true);refresh();}),
+      Spectrum.addListener('inputsChanged',refresh),
+    ];
+    refresh();
+    return ()=>{revision++;for(const listener of listeners) void listener.then(h=>h.remove());};
+  },[]);
   useEffect(()=>{
     mounted.current=true;
     if(!Capacitor.isNativePlatform()) return;
@@ -70,10 +103,6 @@ export default function App() {
   function openSettings() {
     if(busy) return;
     setDraft({...settings}); setSettingsPage('analyzer'); setShowSettings(true); setError('');
-    if(Capacitor.isNativePlatform()) void Spectrum.listInputs().then(r=>{
-      setDevices(r.devices);
-      setDefaultInputId(r.defaultInputId);
-    }).catch(e=>setError(String(e)));
     if(state.running || state.generating) void action(()=>Spectrum.stop());
   }
   function save() {
@@ -89,7 +118,8 @@ export default function App() {
   function field(key:keyof Settings,label:string,unit:string) {
     const spec=sliderSpec(key,boundedDraft,draftCalibration),value=boundedDraft[key] as number;
     // Keep exact sample counts in storage/bridge; expose both Welch controls in seconds.
-    const displayValue=key==='welchSize'||key==='welchHop'?Number((value/48000).toPrecision(5)):Number(value.toFixed(3));
+    const displayValue=key==='low'||key==='high'?Math.round(value):
+      key==='welchSize'||key==='welchHop'?Number((value/48000).toPrecision(5)):Number(value.toFixed(3));
     const position=spec.log?Math.log(value/spec.min)/Math.log(spec.max/spec.min)*1000:spec.power?Math.log2(value):value;
     return <label className="slider-field"><span className="slider-heading"><span>{label}</span><span className="slider-value">{displayValue} <small>{unit}</small></span></span>
       <input aria-label={label} aria-valuetext={`${displayValue} ${unit}`} type="range" min={spec.log?0:spec.min} max={spec.log?1000:spec.max} step={spec.log?1:spec.step} value={position} onChange={e=>{
@@ -104,6 +134,7 @@ export default function App() {
     setSettings(next);localStorage.setItem(SETTINGS_KEY,JSON.stringify(next));
   }
   function chooseCalibration(id:string) {
+    if(!id) {setDraft(disableCalibration(draft));return;}
     const curve=calibrations.find(c=>c.id===id);
     const next={...draft,calibrationId:id};
     setDraft(curve && curve.inputDeviceId===selectedInputId?clampToCalibration(next,curve):next);
@@ -124,17 +155,31 @@ export default function App() {
     finally {setBusy(false);}
   }
   const selectedCalibration=calibrations.find(c=>c.id===settings.calibrationId);
+  async function toggleMeasurement() {
+    if(state.running) return Spectrum.stop();
+    if(settings.calibrationId && !selectedCalibration) throw new Error('Selected calibration is unavailable');
+    const inputs=await Spectrum.listInputs();
+    const resolved=fallbackInput(settings,inputs.devices,latestCalibration);
+    const inputDeviceId=resolved.inputDeviceId<0?inputs.defaultInputId:resolved.inputDeviceId;
+    const curve=inputs.devices.find(d=>d.id===inputDeviceId)?.builtIn?selectedCalibration:undefined;
+    const selected={...resolved,inputDeviceId};
+    const next=curve && curve.inputDeviceId===inputDeviceId?clampToCalibration(selected,curve):selected;
+    setSettings(next);
+    localStorage.setItem(SETTINGS_KEY,JSON.stringify(next));
+    setData(null);
+    return Spectrum.start({settings:next,calibration:curve});
+  }
   return <main>
     <div className="chart-area"><Chart data={data} settings={settings} running={state.running} elapsed={state.elapsed} sweepLead={state.sweepLead}/></div>
     <InputLevelMeter dbfs={inputLevel} />
     <div className="brand-logo" role="img" aria-label="BM Spectrum" style={{maskImage:`url("${logo}")`,WebkitMaskImage:`url("${logo}")`}}/>
     <nav className="controls" aria-label="Measuring">
-      <button className={`icon-button primary ${state.running ? 'active' : ''}`} disabled={busy} aria-busy={busy} aria-label={state.running?'Stop measurement':'Start measurement'} title="Play / Stop" onClick={()=>void action(async()=>{if(state.running) return Spectrum.stop();if(settings.calibrationId && !selectedCalibration) throw new Error('Selected calibration is unavailable');const inputs=await Spectrum.listInputs();const inputId=settings.inputDeviceId<0?inputs.defaultInputId:settings.inputDeviceId;const curve=inputs.devices.find(d=>d.id===inputId)?.builtIn?selectedCalibration:undefined;const next=curve && curve.inputDeviceId===inputId?clampToCalibration({...settings,inputDeviceId:inputId},curve):{...settings,inputDeviceId:inputId};setSettings(next);localStorage.setItem(SETTINGS_KEY,JSON.stringify(next));setData(null);return Spectrum.start({settings:next,calibration:curve});})}><Icon kind={state.running?'stop':'play'}/></button>
+      <button className={`icon-button primary ${state.running ? 'active' : ''}`} disabled={busy} aria-busy={busy} aria-label={state.running?'Stop measurement':'Start measurement'} title="Play / Stop" onClick={()=>void action(toggleMeasurement)}><Icon kind={state.running?'stop':'play'}/></button>
       <button className={`icon-button ${settings.generatorEnabled?'active':''}`} disabled={busy} aria-label="Use generator" aria-pressed={settings.generatorEnabled} title="Use generator with measurement" onClick={toggleGenerator}><Icon kind="generator"/></button>
       <button className="icon-button" disabled={busy} aria-label="Settings" onClick={openSettings}><Icon kind="settings"/></button>
     </nav>
     {(error||state.error) && !showSettings && <div className="error" role="alert">{error||state.error}</div>}
-    {showSettings && <section className="settings" aria-label={settingsPage==='calibration'?'Calibration settings':'Settings'}><div className="settings-header"><button disabled={gainBusy} onClick={()=>{if(busy){void Spectrum.stop();return;}if(settingsPage==='calibration')setSettingsPage('analyzer');else setShowSettings(false);setError('');}} aria-label={busy?'Cancel calibration':'Back'}>{busy?'×':'←'}</button><h1>{settingsPage==='calibration'?'Calibration':'Settings'}</h1><button className="save" disabled={busy || gainBusy} onClick={save}>Done</button></div>
+    {showSettings && <section className="settings" aria-label={settingsPage==='calibration'?'Calibration settings':'Settings'}><div className="settings-header"><button disabled={gainBusy} onClick={back} aria-label={busy?'Cancel calibration':'Back'}>{busy?'×':'←'}</button><h1>{settingsPage==='calibration'?'Calibration':'Settings'}</h1><button className="save" disabled={busy || gainBusy} onClick={save}>Done</button></div>
       {settingsPage==='analyzer' && <><div className="mode-selector"><div className="segmented" aria-label="Mode">{(['RTA','Spectrum'] as const).map(mode=><button key={mode} className={draft.mode===mode?'selected':''} aria-pressed={draft.mode===mode} onClick={()=>setDraft({...draft,mode})}>{mode}</button>)}</div></div>
       <div className="settings-body" key={draft.mode}>
         <div className="settings-group"><h2>Band</h2>{field('low','Low frequency','Hz')}{field('high','High frequency','Hz')}</div>
@@ -151,12 +196,16 @@ export default function App() {
           {draft.onlineWelch && <>{field('welchSize','Welch window','s')}{field('welchHop','Welch hop','s')}</>}
         </>}</div>
         <div className="settings-group input-group"><h2>Input</h2>
-          {devices.length>1 || (draft.inputDeviceId>=0 && !selectedInput) ? <label className="field"><span>Microphone</span><select aria-label="Microphone" value={selectedInputId} disabled={gainBusy} onChange={e=>{const next={...draft,inputDeviceId:Number(e.target.value),referenceDeviceId:devices.find(d=>d.id===Number(e.target.value) && !d.builtIn)?.id??draft.referenceDeviceId};const curve=calibrations.find(c=>c.id===next.calibrationId && c.inputDeviceId===next.inputDeviceId);setDraft(curve?clampToCalibration(next,curve):next);}}>
+          {devices.length>1 || (draft.inputDeviceId>=0 && !selectedInput) ? <label className="field"><span>Microphone</span><select aria-label="Microphone" value={selectedInputId} disabled={gainBusy} onChange={e=>{
+            const device=devices.find(d=>d.id===Number(e.target.value));
+            if(device) setDraft(selectInput(draft,device,latestCalibration));
+          }}>
             {!selectedInput && draft.inputDeviceId>=0 && <option value={draft.inputDeviceId}>Disconnected input</option>}
             {devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}
           </select></label> : <div className="field"><span>Microphone</span><span>{selectedInput?.name??'Unavailable'}</span></div>}
+          {selectedInput && <SettingsLevelMeter deviceId={selectedInput.id} active={foreground && !busy && !state.running && !gainBusy}/>}
           {selectedInput?.gainControl && <InputGainControl key={selectedInput.id} deviceId={selectedInput.id} disabled={busy || state.running} onBusyChange={setGainBusy}/>}
-        <button className="settings-link" disabled={gainBusy} onClick={()=>{setSettingsPage('calibration');setError('');}} aria-label="Open calibration settings"><span>Microphone calibration</span><span aria-hidden="true">›</span></button>
+        <button className="settings-link" disabled={gainBusy} onClick={()=>{setSettingsPage('calibration');setError('');}} aria-label="Open calibration settings"><span>Microphone calibration · {draftCalibration?'On':draft.calibrationId?'Bypassed':'Off'}</span><span aria-hidden="true">›</span></button>
         </div>
         {error && <p className="settings-error" role="alert">{error}</p>}
       </div></>}
@@ -164,6 +213,7 @@ export default function App() {
         <div className="calibration-controls">
         <div className="settings-group"><h2>Calibration</h2>
           <label className="field"><span>Use calibration</span><input className="switch" type="checkbox" aria-label="Use calibration" checked={!!draft.calibrationId} disabled={busy || !latestCalibration} onChange={e=>chooseCalibration(e.target.checked?latestCalibration!.id:'')}/></label>
+          {selectedInput && !selectedInput.builtIn && <p className="calibration-note">Calibration only applies to the built-in microphone.</p>}
         </div>
         <div className="settings-group calibration-group"><h2>Instructions</h2>
           <p className="calibration-note">Place the reference capsule beside the built-in microphone opening. Keep the microphones and speaker in place for all four recordings. Use a quiet space with minimal reverberation.</p>
@@ -219,6 +269,52 @@ function InputLevelMeter({dbfs}:{dbfs:number}) {
   const value=Math.max(-80,Math.min(0,Number.isFinite(dbfs)?dbfs:-80));
   return <div className="input-level" role="meter" aria-label="Input peak level" aria-valuemin={-80} aria-valuemax={0} aria-valuenow={Math.round(value)}>
     <div className="input-level-track"><div className="input-level-fill" style={{'--level':`${(value+80)/80*100}%`} as React.CSSProperties}/></div>
+  </div>;
+}
+function SettingsLevelMeter({deviceId,active}:{deviceId:number;active:boolean}) {
+  const [level,setLevel]=useState<number|null>(null);
+  const [error,setError]=useState('');
+  const [permission,setPermission]=useState(false);
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    setLevel(null);setError('');
+    if(!active) return;
+    let current=true;
+    const listener=Spectrum.addListener('monitorLevel',event=>{
+      if(!current || event.deviceId!==deviceId) return;
+      setLevel(event.dbfs??null);
+      setError(event.error??'');
+    });
+    async function start() {
+      const {microphone}=await Spectrum.checkPermissions();
+      if(!current) return;
+      setPermission(microphone!=='granted');
+      if(microphone==='granted') await Spectrum.monitorInput({deviceId});
+    }
+    void start().catch(e=>{if(current) setError(e.message);});
+    return ()=>{
+      current=false;
+      void listener.then(h=>h.remove());
+      void Spectrum.monitorInput({});
+    };
+  },[deviceId,active,retry]);
+  async function grant() {
+    try {
+      const {microphone}=await Spectrum.requestPermissions();
+      if(microphone==='granted') setRetry(n=>n+1);
+      else setError('Enable microphone access in Android settings.');
+    } catch(e) {setError(String(e));}
+  }
+  return <div className="settings-level">
+    <div className="peak-row">
+      <span>Peak</span>
+      <div className="peak-track" role="meter" aria-label="Microphone peak" aria-valuemin={-80} aria-valuemax={0} aria-valuenow={level??undefined}>
+        <div style={{clipPath:`inset(0 ${-(level??-80)*1.25}% 0 0)`}}/>
+      </div>
+      <span className={level!==null && level>=-1?'peak-hot':''}>{level===null?'—':level<=-80?'≤−80':level.toFixed(1)} dBFS</span>
+    </div>
+    {error && <span className="settings-error">{error} </span>}
+    {permission?<button onClick={()=>void grant()}>Allow microphone access</button>:error && <button onClick={()=>setRetry(n=>n+1)}>Retry</button>}
   </div>;
 }
 function InputGainControl({deviceId,disabled,onBusyChange}:{deviceId:number;disabled:boolean;onBusyChange:(busy:boolean)=>void}) {

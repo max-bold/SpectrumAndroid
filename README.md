@@ -40,13 +40,17 @@ Generator peak amplitude is fixed at **0.9**, approximately **−1 dBFS**. Use A
 
 Chirp adds 0.5 s fade-in and fade-out outside the working sweep: a 5 s sweep takes 6 s in total. Its range is extended so fades fall outside the selected band; the upper tail stays below Nyquist at 48 kHz. Pink noise fades only when starting/stopping, not at each repeated period. RTA uses a rectangular analysis window with the generator enabled and Hann when it is disabled.
 
-Settings open immediately when tapped; measurement and playback finish stopping in the background. Putting the app in the background also stops them. The screen stays awake while measuring. Settings are saved on the device.
+Settings open immediately while measurement and playback stop. **Done**, the back arrow and Android Back all save changes when you leave Settings. From the calibration page, Back returns to Settings. The screen stays awake while measuring. Putting the app in the background stops measurement, playback and input monitoring.
+
+**Settings → Input** shows the selected microphone's live peak level in dBFS. On supported USB microphones, release the gain slider to apply the change. The meter pauses briefly while the gain changes. If the selected microphone disconnects, the app stops the current measurement and selects the built-in microphone for the next one.
 
 ### Built-in microphone calibration
 
 Under **Settings → Input**, select the external reference microphone and adjust its gain when supported. Gain is applied when you release the slider. Open **Microphone calibration** in the same section. The app chooses the phone's primary built-in microphone automatically and plays through Android's default media output. Place the microphone capsules as close together as possible. **Measure calibration** makes four sequential recordings: reference background noise, built-in background noise, reference signal, and built-in signal. Keep the setup and media volume unchanged throughout. See [Calibration instructions](CALIBRATION.md) for details.
 
-The result shows both noise spectra, both signal spectra, the correction curve and its valid frequency range. **Use calibration** enables the latest successful curve and restricts the analysis band to its valid range. Only that curve is stored. Errors identify the affected microphone for clipping and insufficient SNR. A peak input meter at the right of the main graph shows the peak dBFS level as a narrow unlabelled bar. Wider hardware validation remains open.
+The result shows both noise spectra, both signal spectra, the correction curve and its valid frequency range. **Use calibration** enables the latest successful curve for the built-in microphone. Switching to an external microphone shows **Bypassed** and restores 20 Hz–20 kHz. Switching back restores **On** and the calibrated range. Turning calibration off restores 20 Hz–20 kHz and keeps the saved curve. Frequency sliders show whole hertz while measurements use the precise limits.
+
+Only the latest successful curve is stored. Errors identify the affected microphone for clipping and insufficient SNR. A peak input meter at the right of the main graph shows the peak dBFS level as a narrow unlabelled bar. Wider hardware validation remains open.
 
 ## Graph controls
 

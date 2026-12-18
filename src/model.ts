@@ -12,6 +12,21 @@ export const defaults: Settings = {
   inputDeviceId: -1, referenceDeviceId: -1, calibrationId: '',
 };
 export type InputDevice = {id:number; name:string; type:number; builtIn:boolean; gainControl:boolean};
+export type Inputs = {devices:InputDevice[];defaultInputId:number};
+export function selectInput(s:Settings, device:InputDevice, curve?:Calibration):Settings {
+  const next={...s,inputDeviceId:device.id,referenceDeviceId:device.builtIn?s.referenceDeviceId:device.id};
+  if(!curve || curve.id!==s.calibrationId) return next;
+  if(!device.builtIn) return {...next,low:defaults.low,high:defaults.high};
+  return curve.inputDeviceId===device.id?{...next,low:curve.fMin,high:curve.fMax}:next;
+}
+export function fallbackInput(s:Settings, devices:InputDevice[], curve?:Calibration):Settings {
+  if(s.inputDeviceId<0 || devices.some(d=>d.id===s.inputDeviceId)) return s;
+  const mic=devices.find(d=>d.builtIn);
+  return mic?selectInput(s,mic,curve):s;
+}
+export function disableCalibration(s:Settings):Settings {
+  return {...s,calibrationId:'',low:defaults.low,high:defaults.high};
+}
 export type Calibration = {id:string; inputDeviceId:number; sampleRate:number; audioSource:number;
   frequencies:number[]; correctionDb:number[]; fMin:number; fMax:number; averageRepeatability:number;
   phoneSnrDb:number; referenceSnrDb:number; responseDb?:number[]; sensitivityDbSpl?:number|null;
@@ -51,7 +66,10 @@ export type InputLevel = {dbfs:number};
 export type PlotData = { frequency: number[]; db: number[]; elapsed: number; frames: number; analysisMs: number };
 interface SpectrumPlugin {
   start(args: { settings: Settings; calibration?: Calibration }): Promise<EngineState>;
-  listInputs(): Promise<{devices:InputDevice[];defaultInputId:number}>;
+  listInputs(): Promise<Inputs>;
+  monitorInput(args:{deviceId?:number}):Promise<void>;
+  checkPermissions():Promise<{microphone:string}>;
+  requestPermissions():Promise<{microphone:string}>;
   calibrate(args:{phoneId:number;referenceId:number;low:number;high:number}):Promise<Omit<Calibration,'id'>>;
   inputGain(args:{deviceId:number;gainDb?:number}):Promise<{gainDb:number;minDb:number;maxDb:number}>;
   stop(): Promise<EngineState>;
@@ -59,6 +77,8 @@ interface SpectrumPlugin {
   addListener(event: 'state', listener: (state: EngineState) => void): Promise<PluginListenerHandle>;
   addListener(event: 'plot', listener: (plot: PlotData) => void): Promise<PluginListenerHandle>;
   addListener(event: 'level', listener: (level: InputLevel) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'inputsChanged', listener: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'monitorLevel', listener: (level: {deviceId:number;dbfs?:number;error?:string}) => void): Promise<PluginListenerHandle>;
 }
 export const Spectrum = registerPlugin<SpectrumPlugin>('Spectrum');
 export function validate(s: Settings): string {

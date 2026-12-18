@@ -1,11 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults, clampToCalibration } from '../src/model.ts';
+import { defaults, clampToCalibration, disableCalibration, fallbackInput, selectInput } from '../src/model.ts';
 import { applicableCalibration, sliderSpec, updateNumeric } from '../src/settings-controls.ts';
 
 const curve={id:'phone',inputDeviceId:7,sampleRate:48000,audioSource:9,fMin:59.37,fMax:17003.24};
 const devices=[{id:7,builtIn:true},{id:8,builtIn:false}];
 const settings={...defaults,inputDeviceId:7,calibrationId:'phone'};
+
+test('unplugging the selected mic falls back to built-in and preserves gain reference and calibration choice',()=>{
+  const external={...settings,inputDeviceId:8,referenceDeviceId:8};
+  assert.equal(fallbackInput(external,devices),external);
+  const remaining=[{id:9,builtIn:false},devices[0]];
+  const next=fallbackInput(external,remaining);
+  assert.deepEqual(next,{...external,inputDeviceId:7});
+  assert.equal(applicableCalibration(next,[curve],remaining,9),curve);
+  assert.equal(fallbackInput(next,devices),next);
+  assert.equal(fallbackInput(defaults,devices),defaults);
+});
+
+test('switching inputs removes the calibrated band on USB and restores it on return or disconnect',()=>{
+  const phone=clampToCalibration(settings,curve);
+  const usb=selectInput(phone,devices[1],curve);
+  assert.deepEqual([usb.low,usb.high,usb.calibrationId],[20,20000,curve.id]);
+  assert.equal(applicableCalibration(usb,[curve],devices,8),undefined);
+  const narrow={...usb,low:500,high:2000};
+  assert.equal(fallbackInput(narrow,devices,curve),narrow);
+  for(const next of [selectInput(narrow,devices[0],curve),fallbackInput(narrow,[devices[0]],curve)])
+    assert.deepEqual(next,{...phone,referenceDeviceId:8});
+  const off={...narrow,calibrationId:''};
+  assert.deepEqual(selectInput(off,devices[0],curve),{...off,inputDeviceId:7});
+});
+
+test('turning calibration off restores the full band without changing input or measurement mode',()=>{
+  for(const mode of ['Spectrum','RTA']) {
+    const s={...settings,mode,low:120,high:4000};
+    assert.deepEqual(disableCalibration(s),{...s,calibrationId:'',low:20,high:20000});
+  }
+});
 
 test('band limits apply only to an enabled matching built-in calibration, including automatic input',()=>{
   assert.equal(applicableCalibration(settings,[curve],devices,8),curve);

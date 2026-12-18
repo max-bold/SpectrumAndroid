@@ -134,8 +134,7 @@ class AudioEngine(private val audioManager: AudioManager, private val changed: (
         }
         s.reader = thread(name = "BM-record") {
             var captured = 0
-            var levelPeak = 0.0
-            var lastLevelAt = System.nanoTime()
+            val meter = PeakMeter(level)
             val rtaBlock = if (settings.mode == "RTA") FloatArray(1024) else null
             try {
                 while (!s.stop.get() && (settings.mode == "RTA" || captured < total)) {
@@ -144,13 +143,8 @@ class AudioEngine(private val audioManager: AudioManager, private val changed: (
                     val count = recorder.read(block, 0, wanted, AudioRecord.READ_BLOCKING)
                     if (count < 0) { if (rtaBlock == null) s.pool.offer(block); if (!s.stop.get()) error("AudioRecord error: $count"); break }
                     if (count == 0) { if (rtaBlock == null) s.pool.offer(block); continue }
-                    if (calibration != null && recorder.routedDevice?.id != selected?.id) error("Calibrated input route changed")
-                    for (i in 0 until count) levelPeak = max(levelPeak, abs(block[i].toDouble()))
-                    val now = System.nanoTime()
-                    if (now - lastLevelAt >= 80_000_000L) {
-                        level(20.0 * log10(levelPeak.coerceAtLeast(1e-4)).coerceIn(-80.0, 0.0))
-                        levelPeak = 0.0; lastLevelAt = now
-                    }
+                    if (selected != null && recorder.routedDevice?.id != selected.id) error("Recording input changed. Start a new measurement.")
+                    meter.add(block, count)
                     captured += count
                     if (rtaBlock != null) s.latest!!.add(block, count)
                     else if (!s.queue.offer(block to count)) { s.pool.offer(block); error("Analysis cannot keep up with recording; increase hop") }
